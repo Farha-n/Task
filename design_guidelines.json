@@ -1,0 +1,121 @@
+{
+  "persona": "E1: The Anti-AI Designer",
+  "project_context": {
+    "domain": "GIS/Mapping Dashboard",
+    "primary_focus": "Tactical Infrastructure Mapping (Pakistan-India Border)",
+    "theme": "Dark",
+    "archetype": "Archetype 2: The Performance Pro (Tactical/Command Center Variant)"
+  },
+  "design_system": {
+    "colors": {
+      "background": "#0A0A0A",
+      "surface_primary": "#141414",
+      "surface_glass": "bg-black/60 backdrop-blur-xl",
+      "border": "#27272A",
+      "text_primary": "#FFFFFF",
+      "text_secondary": "#A1A1AA",
+      "accents": {
+        "roads": "#FF3B30",
+        "rivers": "#007AFF",
+        "bridges": "#FF9F0A",
+        "custom_pin": "#34C759"
+      }
+    },
+    "typography": {
+      "font_families": {
+        "headings": "Chivo, sans-serif",
+        "body": "IBM Plex Sans, sans-serif",
+        "mono": "IBM Plex Mono, monospace"
+      },
+      "hierarchy": {
+        "h1": "text-4xl tracking-tighter font-black",
+        "h2": "text-2xl tracking-tight font-bold",
+        "h3": "text-xl font-semibold",
+        "body": "text-sm leading-relaxed",
+        "data_label": "text-[10px] uppercase tracking-[0.2em] font-bold text-zinc-500",
+        "lat_long": "font-mono text-xs text-zinc-400"
+      }
+    },
+    "layout_and_spacing": {
+      "strategy": "MODE B: THE 'CONTROL ROOM' GRID",
+      "structure": "h-screen w-full flex overflow-hidden bg-[#0A0A0A]",
+      "sidebar": "w-[400px] h-full flex-shrink-0 bg-[#0A0A0A] border-r border-zinc-800 flex flex-col z-10",
+      "map_container": "flex-grow h-full relative z-0",
+      "spacing_scale": "p-4, p-6, p-8 for internal padding. gap-4, gap-6 for forms."
+    },
+    "surfaces": {
+      "sidebar_cards": "bg-[#141414] border border-zinc-800/50 rounded-none p-4",
+      "floating_map_widgets": "absolute bg-black/80 backdrop-blur-xl border border-white/10 rounded-lg shadow-[0_8px_32px_rgba(0,0,0,0.4)]",
+      "glass_header": "bg-[#0A0A0A]/80 backdrop-blur-md border-b border-zinc-800"
+    },
+    "components": {
+      "layer_toggles": {
+        "type": "Custom Tabs / RadioGroup",
+        "style": "w-full grid grid-cols-2 p-1 bg-[#141414] border border-zinc-800 rounded-none",
+        "active_state": "bg-zinc-800 text-white font-semibold",
+        "inactive_state": "text-zinc-500 hover:text-zinc-300"
+      },
+      "routing_inputs": {
+        "type": "Form Inputs",
+        "style": "flex flex-col gap-3 relative",
+        "connector_line": "absolute left-4 top-10 bottom-10 w-px bg-zinc-700 dashed",
+        "input_field": "w-full bg-[#0A0A0A] border border-zinc-800 focus:border-white focus:ring-0 text-white placeholder-zinc-600 rounded-none h-12 pl-10"
+      },
+      "route_results": {
+        "style": "mt-4 flex flex-col gap-3",
+        "card_style": "border border-zinc-800 hover:border-zinc-600 transition-colors p-4 bg-[#141414] cursor-pointer relative overflow-hidden group",
+        "metrics": "flex justify-between items-end mt-4 pt-4 border-t border-zinc-800/50",
+        "metric_value": "font-mono text-lg text-white group-hover:text-[#FF3B30] transition-colors"
+      },
+      "bridge_details_popover": {
+        "style": "w-72 p-5",
+        "condition_badges": {
+          "new": "text-emerald-400 bg-emerald-400/10 border border-emerald-400/20 px-2 py-1 text-xs uppercase tracking-wider font-bold",
+          "broken": "text-red-400 bg-red-400/10 border border-red-400/20 px-2 py-1 text-xs uppercase tracking-wider font-bold",
+          "under_construction": "text-amber-400 bg-amber-400/10 border border-amber-400/20 px-2 py-1 text-xs uppercase tracking-wider font-bold"
+        }
+      },
+      "reddit_feed": {
+        "style": "flex-1 overflow-y-auto mt-4 pr-2 custom-scrollbar",
+        "post_card": "p-4 border border-zinc-800 bg-[#141414] hover:bg-zinc-900 transition-colors mb-3",
+        "metadata": "flex items-center gap-2 text-xs text-zinc-500 mb-2 font-mono"
+      }
+    },
+    "map_specifics": {
+      "tiles": "CartoDB Dark Matter (https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png) to maintain the tactical aesthetic.",
+      "roads_style": "weight: 2, color: '#FF3B30', opacity: 0.8",
+      "rivers_style": "weight: 3, color: '#007AFF', opacity: 0.7",
+      "bridges_marker": "Custom SVG Icon colored '#FF9F0A' (Amber/Orange). Scale radius based on 'size' property.",
+      "custom_pin_marker": "Custom Leaflet DivIcon for Start (Green), Middle (Yellow), and End (Red) route nodes.",
+      "lat_long_readout": "Floating widget in bottom-right corner of the map, constantly updating with hover coordinates."
+    },
+    "testing_standards": {
+      "attributes": [
+        "data-testid='map-layer-toggle-roads'",
+        "data-testid='map-layer-toggle-water'",
+        "data-testid='route-start-input'",
+        "data-testid='route-middle-input'",
+        "data-testid='route-end-input'",
+        "data-testid='calculate-route-button'",
+        "data-testid='route-result-card'",
+        "data-testid='reddit-feed-container'",
+        "data-testid='bridge-detail-panel'",
+        "data-testid='lat-long-display'"
+      ]
+    },
+    "libraries": {
+      "icons": "lucide-react",
+      "map": "react-leaflet, leaflet",
+      "ui": "shadcn/ui (Tailwind classes only, raw HTML forms preferred for custom E1 borders)",
+      "http": "axios or native fetch"
+    },
+    "instructions_to_main_agent": [
+      "Strictly use the 'Control Room' grid layout: A fixed 400px sidebar on the left and full-bleed Leaflet map on the right.",
+      "Do NOT use standard rounded cards. Use sharp, square corners (rounded-none) with 1px zinc borders.",
+      "Do NOT use generic gray map tiles; integrate the specified CartoDB Dark Matter tiles.",
+      "For mapping logic, ensure the map restricts/centers around the Pakistan-India border coordinates initially.",
+      "When adding route metrics (distance, traffic time), display them clearly using the 'font-mono' utility class as defined in the typography hierarchy.",
+      "Make sure all interactive inputs, buttons, and map toggles implement the specified data-testid attributes for testing."
+    ]
+  }
+}
