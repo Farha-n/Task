@@ -11,7 +11,6 @@ import uuid
 from datetime import datetime, timezone
 import httpx
 import asyncio
-import feedparser
 import re
 import polyline as gpolyline
 import uvicorn
@@ -51,6 +50,7 @@ GOOGLE_GEOCODE_URL = "https://maps.googleapis.com/maps/api/geocode/json"
 # In-memory TTL cache (key -> (expires_ts, value))
 _CACHE: Dict[str, Any] = {}
 CACHE_TTL_REDDIT = 60  # seconds
+PULLPUSH_REDDIT_URL = "https://api.pullpush.io/reddit/search/submission/"
 
 
 def cache_get(key: str):
@@ -424,6 +424,22 @@ PAKISTAN_SUBREDDITS = [
     "PakistanFootball", "pakistanmedia", "pakhistory",
 ]
 
+BORDER_REGION_TERMS = [
+    "pakistan border",
+    "border corridor",
+    "wagah",
+    "attari",
+    "kartarpur",
+    "kasur",
+    "sialkot",
+    "ferozepur",
+    "khokhrapar",
+    "munabao",
+    "thar",
+    "jammu",
+    "rs pura",
+]
+
 INFRA_KEYWORDS = {
     "roads": [
         "road", "highway", "motorway", "tunnel", "expressway",
@@ -440,8 +456,62 @@ INFRA_KEYWORDS = {
         "road", "highway", "motorway", "tunnel", "bridge", "canal", "river",
         "construction", "closure", "blockade", "flood", "flooding", "landslide",
         "barrage", "dam", "fwo", "nha", "ndma", "pdma", "indus highway",
+        "border", "crossing", "corridor", "wagah", "attari", "kartarpur",
+        "kasur", "sialkot", "khokhrapar", "munabao", "jammu", "ferozepur",
     ],
 }
+
+
+def _normalize_reddit_entry(entry: Dict[str, Any], matched_kw: str, region_lower: str) -> Dict[str, Any]:
+    title = str(entry.get("title") or "")
+    summary_raw = entry.get("selftext") or entry.get("body") or entry.get("summary") or ""
+    haystack = f"{title} {summary_raw}"
+    haystack_lower = haystack.lower()
+    region_score = 1 if region_lower and region_lower in haystack_lower else 0
+    border_score = 1 if any(term in haystack_lower for term in BORDER_REGION_TERMS) else 0
+
+    permalink = entry.get("permalink") or entry.get("url") or entry.get("link") or ""
+    if permalink and permalink.startswith("http") is False:
+        permalink = f"https://www.reddit.com{permalink}"
+    pid = str(entry.get("id") or re.sub(r"[^a-z0-9]", "", permalink.lower()) or "")
+    sub_name = entry.get("subreddit") or "pakistan"
+    if isinstance(sub_name, dict):
+        sub_name = sub_name.get("display_name") or sub_name.get("name") or "pakistan"
+    sub = f"r/{str(sub_name).lstrip('r/')}"
+
+    author = str(entry.get("author") or entry.get("author_fullname") or "").lstrip("/u/")
+    summary = re.sub(r"<[^>]+>", " ", summary_raw)
+    summary = re.sub(r"\s+", " ", summary).strip()[:300]
+
+    created = entry.get("created_utc") or entry.get("created") or None
+    if isinstance(created, str):
+        try:
+            created = float(created)
+        except Exception:
+            created = None
+    if created is None and entry.get("created_utc") is None and entry.get("created") is None and entry.get("published_parsed"):
+        try:
+            import calendar
+            created = calendar.timegm(entry["published_parsed"])
+        except Exception:
+            created = None
+
+    return {
+        "id": pid,
+        "title": title,
+        "subreddit": sub,
+        "author": author or "unknown",
+        "score": 0,
+        "num_comments": 0,
+        "created_utc": created,
+        "permalink": permalink,
+        "url": permalink,
+        "selftext": summary,
+        "thumbnail": None,
+        "matched_keyword": matched_kw,
+        "_region_score": region_score,
+        "_border_score": border_score,
+    }
 
 
 @api_router.get("/reddit")
@@ -453,11 +523,24 @@ async def reddit_posts(
     """Aggregate real Reddit posts from Pakistan-specific subreddits, filtered to
     transport-infrastructure keywords (roads/highways/bridges/rivers/canals/floods/etc.).
 
-    Sources: r/pakistan, r/islamabad, r/lahore, r/karachi, r/punjab — fetched via
-    each subreddit's public Atom RSS feed (no auth required, not rate-limited from
-    datacenter IPs unlike search.json).
+    Uses a public Reddit archive/search API so the feed still works when Reddit
+    blocks direct RSS or search requests from this environment.
     """
-    keyword_set = INFRA_KEYWORDS.get(layer or "all", INFRA_KEYWORDS["all"])
+    keyword_set = set(INFRA_KEYWORDS.get(layer or "all", INFRA_KEYWORDS["all"]))
+    keyword_set.update(BORDER_REGION_TERMS)
+    keyword_set.update([
+        "border",
+        "cross border",
+        "cross-border",
+        "across the border",
+        "india",
+        "indian",
+        "india pakistan",
+        "pakistan india",
+        "retaliation",
+        "drone",
+        "airspace",
+    ])
     region_lower = (region or "").lower().strip()
 
     # Cache key: layer + region + limit
@@ -474,90 +557,71 @@ async def reddit_posts(
 
     headers = {
         "User-Agent": "Mozilla/5.0 (compatible; BorderInfraMap/1.0)",
-        "Accept": "application/atom+xml, application/xml, text/xml",
+        "Accept": "application/json",
     }
 
-    # Reddit blocks per-subreddit RSS endpoints from datacenter IPs (403/429),
-    # so make ONE global search.rss call combining all subreddits with OR.
-    sub_filter = " OR ".join(f"subreddit:{s}" for s in PAKISTAN_SUBREDDITS)
-    kw_query = "(road OR highway OR bridge OR canal OR river OR flood OR construction OR tunnel OR motorway OR fwo OR nha)"
-    q = f"({sub_filter}) {kw_query}"
-    if region_lower:
-        q += f" {region_lower}"
+    region_focus = region_lower or "pakistan border"
+    border_focus = "pakistan border corridor wagah attari kartarpur kasur sialkot khokhrapar munabao jammu ferozepur"
+    infra_focus = "road bridge highway river canal flood construction tunnel motorway"
 
-    all_entries: List[Any] = []
-    async with httpx.AsyncClient(timeout=15.0, headers=headers, follow_redirects=True) as cx:
+    queries = [
+        region_focus,
+        f"{region_focus} border",
+        f"{border_focus} {infra_focus}",
+    ]
+
+    async def pullpush_search(cx: httpx.AsyncClient, subreddit: Optional[str], query: str) -> List[Dict[str, Any]]:
+        params: Dict[str, Any] = {"q": query, "size": 25}
+        if subreddit:
+            params["subreddit"] = subreddit
         try:
-            resp = await cx.get(
-                "https://www.reddit.com/search.rss",
-                params={"q": q, "sort": "new", "limit": "50"},
-            )
-            if resp.status_code == 200 and resp.text:
-                feed = feedparser.parse(resp.text)
-                all_entries = list(feed.entries)
+            resp = await cx.get(PULLPUSH_REDDIT_URL, params=params)
+            if resp.status_code != 200:
+                logging.warning(f"PullPush Reddit search failed ({subreddit or 'all'}): {resp.status_code}")
+                return []
+            data = resp.json()
+            if isinstance(data, dict):
+                return list(data.get("data", []) or [])
         except Exception as e:
-            logging.warning(f"Reddit search.rss failed: {e}")
+            logging.warning(f"PullPush Reddit search exception ({subreddit or 'all'}): {e}")
+        return []
 
-    # Filter & rank
+    all_entries: List[Dict[str, Any]] = []
+    async with httpx.AsyncClient(timeout=20.0, headers=headers, follow_redirects=True) as cx:
+        for query in queries:
+            chunk = await pullpush_search(cx, None, query)
+            if isinstance(chunk, list):
+                all_entries.extend(chunk)
+
+    # Deduplicate by post id / permalink.
+    deduped: Dict[str, Dict[str, Any]] = {}
+    for entry in all_entries:
+        key = str(entry.get("id") or entry.get("permalink") or entry.get("url") or "")
+        if key:
+            deduped[key] = entry
+    all_entries = list(deduped.values())
+    logging.info(f"PullPush reddit entries collected: {len(all_entries)}")
+
+    # Normalize & rank every result from the corridor-focused search.
     filtered: List[Dict[str, Any]] = []
     for entry in all_entries:
         title = (entry.get("title") or "")
-        summary_raw = entry.get("summary") or ""
+        summary_raw = entry.get("selftext") or entry.get("body") or entry.get("summary") or ""
         haystack = title + " " + summary_raw
         m = kw_pattern.search(haystack)
-        if not m:
-            continue
-        matched_kw = m.group(1).lower()
-        # If a region is given, prefer posts that mention it (but don't strictly require it)
-        region_score = 1 if region_lower and region_lower in haystack.lower() else 0
+        matched_kw = m.group(1).lower() if m else "recent"
+        filtered.append(_normalize_reddit_entry(entry, matched_kw, region_lower))
 
-        permalink = entry.get("link", "")
-        rid_match = re.search(r"/comments/([a-z0-9]+)/", permalink)
-        pid = rid_match.group(1) if rid_match else entry.get("id", "")
-        sub_match = re.search(r"/r/([^/]+)/", permalink)
-        sub = f"r/{sub_match.group(1)}" if sub_match else "r/pakistan"
-
-        author = ""
-        if entry.get("authors"):
-            author = entry["authors"][0].get("name", "").lstrip("/u/")
-        elif entry.get("author"):
-            author = entry.get("author", "").lstrip("/u/")
-
-        summary = re.sub(r"<[^>]+>", " ", summary_raw)
-        summary = re.sub(r"\s+", " ", summary).strip()[:300]
-
-        created = None
-        if entry.get("published_parsed"):
-            try:
-                import calendar
-                created = calendar.timegm(entry["published_parsed"])
-            except Exception:
-                created = None
-
-        filtered.append({
-            "id": pid,
-            "title": title,
-            "subreddit": sub,
-            "author": author or "unknown",
-            "score": 0,
-            "num_comments": 0,
-            "created_utc": created,
-            "permalink": permalink,
-            "url": permalink,
-            "selftext": summary,
-            "thumbnail": None,
-            "matched_keyword": matched_kw,
-            "_region_score": region_score,
-        })
-
-    # Rank: region matches first, then newest
+    # Rank: border-region matches first, then region matches, then newest
     filtered.sort(
-        key=lambda p: (p["_region_score"], p["created_utc"] or 0),
+        key=lambda p: (p["_border_score"], p["_region_score"], p["created_utc"] or 0),
         reverse=True,
     )
+    logging.info(f"PullPush reddit entries normalized: {len(filtered)}")
     posts = filtered[:limit]
     for p in posts:
         p.pop("_region_score", None)
+        p.pop("_border_score", None)
 
     result = {
         "count": len(posts),

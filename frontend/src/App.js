@@ -31,11 +31,11 @@ import {
 } from "lucide-react";
 import { Toaster, toast } from "sonner";
 
-const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
-const API = `${BACKEND_URL}/api`;
+const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || "http://localhost:8001";
+const API = `${BACKEND_URL.replace(/\/$/, "")}/api`;
 
-const BORDER_CENTER = [31.6, 74.05]; // Wagah / Lahore-Amritsar corridor
-const BORDER_ZOOM = 11;
+const BORDER_CENTER = [29.9, 71.7]; // Pakistan-side border corridor
+const BORDER_ZOOM = 7;
 
 // ---------- Custom Pin Icons (DivIcon) ----------
 const makeDivIcon = (color, label) =>
@@ -393,12 +393,12 @@ function App() {
   const [hoverPos, setHoverPos] = useState(null);
   const [selectedFeature, setSelectedFeature] = useState(null);
   const [flyTarget, setFlyTarget] = useState(null);
-  // Initial bbox = ~1° box around Wagah/Lahore-Amritsar
+  // Initial bbox = Pakistan-side border corridor, spanning Sindh to Kashmir
   const [bbox, setBbox] = useState({
-    south: 31.0,
-    west: 73.5,
-    north: 32.2,
-    east: 75.0,
+    south: 24.0,
+    west: 66.4,
+    north: 36.5,
+    east: 76.4,
   });
   const [trafficSource, setTrafficSource] = useState(null);
   const [region, setRegion] = useState("");
@@ -444,19 +444,21 @@ function App() {
     }
   }, [layer]);
 
+  const BORDER_REGION_SCOPE = "Pakistan border corridor";
+
   // Reverse-geocode the map center, then fetch reddit for that area
   const refreshAreaAndFeed = useCallback(async (b) => {
     try {
       const lat = (b.south + b.north) / 2;
       const lng = (b.west + b.east) / 2;
       const { data } = await axios.get(`${API}/reverse-geocode`, { params: { lat, lng } });
-      const r = data.region || "";
+      const r = data.region || BORDER_REGION_SCOPE;
       setRegion(r);
       fetchReddit(r);
     } catch (e) {
       // Geocode failed → still fetch Reddit with no region scope
-      setRegion("");
-      fetchReddit("");
+      setRegion(BORDER_REGION_SCOPE);
+      fetchReddit(BORDER_REGION_SCOPE);
     }
   }, [fetchReddit]);
 
@@ -492,7 +494,7 @@ function App() {
     setEnd(null);
     setPinMode("start");
     fetchFeatures();
-    fetchReddit(region);
+    fetchReddit(region || BORDER_REGION_SCOPE);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [layer]);
 
@@ -584,8 +586,6 @@ function App() {
     const all = features.filter((f) => f.type === "point");
     // Bridge condition filter (water layer only)
     if (layer !== "water" || bridgeFilter === "all") {
-      // Marker clustering at low zoom: hide individual bridge markers when zoomed out
-      if (zoom < 10) return all.filter((f) => f.kind === "headwork");
       return all;
     }
     return all.filter((f) => {
@@ -596,7 +596,7 @@ function App() {
       if (bridgeFilter === "operational") return !cond || cond === "operational";
       return true;
     });
-  }, [features, layer, zoom, bridgeFilter]);
+  }, [features, layer, bridgeFilter]);
 
   const isDark = theme === "dark";
   const cls = {
@@ -860,7 +860,7 @@ function App() {
                 </div>
                 <button
                   data-testid="reddit-refresh-button"
-                  onClick={() => fetchReddit(region)}
+                  onClick={() => fetchReddit(region || BORDER_REGION_SCOPE)}
                   className="text-[10px] uppercase tracking-[0.18em] text-zinc-300 hover:text-white"
                 >
                   refresh

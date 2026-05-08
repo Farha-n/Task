@@ -76,15 +76,6 @@ body {
   background: #3F3F46;
 }
 
-/* Hide platform attribution badges for a clean presentable demo */
-[id*="emergent"], [class*="emergent-badge"], [class*="MadeWith"],
-a[href*="emergent.sh"]:not(.App-link) {
-  display: none !important;
-  visibility: hidden !important;
-  opacity: 0 !important;
-  pointer-events: none !important;
-}
-
 /* ---------- LIGHT THEME OVERRIDES ---------- */
 [data-theme="light"] .leaflet-container {
   background: #F1F5F9 !important;
