@@ -14,6 +14,7 @@ import asyncio
 import feedparser
 import re
 import polyline as gpolyline
+import uvicorn
 from datetime import datetime as _dt
 
 ROOT_DIR = Path(__file__).parent
@@ -615,3 +616,12 @@ logger = logging.getLogger(__name__)
 @app.on_event("shutdown")
 async def shutdown_db_client():
     client.close()
+
+
+if __name__ == "__main__":
+    uvicorn.run(
+        "server:app",
+        host=os.environ.get("HOST", "0.0.0.0"),
+        port=int(os.environ.get("PORT", "8000")),
+        reload=os.environ.get("DEBUG", "False").lower() == "true",
+    )
