@@ -575,6 +575,8 @@ def _normalize_reddit_entry(entry: Dict[str, Any], matched_kw: str, region_lower
 @api_router.get("/reddit")
 async def reddit_posts(
     region: Optional[str] = Query(None, description="Optional region/city name to scope posts"),
+    lat: Optional[float] = Query(None, description="Optional latitude to scope posts (precision lookup)"),
+    lng: Optional[float] = Query(None, description="Optional longitude to scope posts (precision lookup)"),
     layer: Optional[str] = Query(None, description="roads | water | all"),
     limit: int = Query(20, le=50),
 ):
@@ -602,8 +604,24 @@ async def reddit_posts(
     ])
     region_lower = (region or "").lower().strip()
 
-    # Cache key: layer + region + limit
-    cache_key = f"reddit:{layer or 'all'}:{region_lower}:{limit}"
+    # If lat/lng provided, try fast local lookup to determine a region name
+    coord_region = None
+    if lat is not None and lng is not None:
+        try:
+            coord_region = nearest_city(lat, lng, max_distance_km=60.0)
+            if not coord_region:
+                # fallback to lightweight reverse geocode (nominatim) if outside cache
+                geores = await _geocode_nominatim(lat, lng)
+                coord_region = (geores.get("region") or geores.get("locality") or "").lower()
+        except Exception:
+            coord_region = None
+
+    # Choose cache key: prefer precise coords rounded to 2 decimals, else region string
+    if lat is not None and lng is not None:
+        rk = f"{round(lat,2)}:{round(lng,2)}"
+        cache_key = f"reddit:{layer or 'all'}:coords:{rk}:{limit}"
+    else:
+        cache_key = f"reddit:{layer or 'all'}:region:{region_lower}:{limit}"
     cached = cache_get(cache_key)
     if cached:
         return cached
@@ -619,22 +637,21 @@ async def reddit_posts(
         "Accept": "application/json",
     }
 
-    # Priority queries for Pakistan infrastructure
-    region_focus = region_lower or "pakistan"
+    # Determine effective region (coordinate-derived preferred)
+    effective_region = (coord_region or region_lower or "pakistan").strip()
+
+    # Priority queries for Pakistan infrastructure (city scoped if provided)
     queries = []
-    
-    if region_lower and region_lower != "pakistan":
-        # User-specified region - prioritize it
-        queries.append(f"{region_lower} road highway")
-        queries.append(f"{region_lower} pakistan infrastructure")
-        queries.append(f"{region_lower} update news")
+    if effective_region and effective_region != "pakistan":
+        queries.append(f"{effective_region} road highway")
+        queries.append(f"{effective_region} infrastructure update")
+        queries.append(f"{effective_region} highway closure")
     else:
-        # Default to Pakistan-wide infrastructure
         queries.append("pakistan road highway motorway construction")
         queries.append("pakistan border infrastructure update")
         queries.append("pakistan indus highway gt road")
-    
-    # Add border-specific query
+
+    # Add border-specific query (broader fallback)
     queries.append("wagah attari kartarpur kasur border")
 
     async def pullpush_search(cx: httpx.AsyncClient, subreddit: Optional[str], query: str) -> List[Dict[str, Any]]:
@@ -656,8 +673,15 @@ async def reddit_posts(
     all_entries: List[Dict[str, Any]] = []
     
     # PARALLEL queries for 3-4x faster loading instead of sequential
+    # Also prioritize a few Pakistan-focused subreddits for the primary query
+    top_subs = PAKISTAN_SUBREDDITS[:6]
     async with httpx.AsyncClient(timeout=20.0, headers=headers, follow_redirects=True) as cx:
         tasks = [pullpush_search(cx, None, query) for query in queries]
+        # add subreddit-scoped searches for first (highest-priority) query
+        if queries:
+            primary = queries[0]
+            for s in top_subs:
+                tasks.append(pullpush_search(cx, s, primary))
         results = await asyncio.gather(*tasks, return_exceptions=True)
         for result in results:
             if isinstance(result, list):
@@ -674,7 +698,7 @@ async def reddit_posts(
     all_entries = list(deduped.values())
     logging.info(f"PullPush reddit entries collected: {len(all_entries)}")
 
-    # Normalize & rank every result from the corridor-focused search.
+    # Normalize entries
     filtered: List[Dict[str, Any]] = []
     for entry in all_entries:
         title = (entry.get("title") or "")
@@ -682,13 +706,34 @@ async def reddit_posts(
         haystack = title + " " + summary_raw
         m = kw_pattern.search(haystack)
         matched_kw = m.group(1).lower() if m else "recent"
-        filtered.append(_normalize_reddit_entry(entry, matched_kw, region_lower))
+        filtered.append(_normalize_reddit_entry(entry, matched_kw, effective_region))
 
-    # Rank: border-region matches first, then region matches, then newest
-    filtered.sort(
-        key=lambda p: (p["_border_score"], p["_region_score"], p["created_utc"] or 0),
-        reverse=True,
-    )
+    # Compute a composite score that boosts Pakistan-local subreddits and infra keywords
+    now_ts = _dt.now(timezone.utc).timestamp()
+    pk_subs_lower = {s.lower() for s in PAKISTAN_SUBREDDITS}
+    for p in filtered:
+        score = 0
+        # border/regional relevance
+        score += (p.get("_border_score", 0) or 0) * 5
+        score += (p.get("_region_score", 0) or 0) * 8
+        # subreddit weight
+        sub = (p.get("subreddit") or "").lstrip('r/').lower()
+        if sub in pk_subs_lower:
+            score += 4
+        # matched infra keyword weight
+        if p.get("matched_keyword") and p["matched_keyword"].lower() in {k.lower() for k in keyword_set}:
+            score += 3
+        # recency bonus (within 7 days)
+        try:
+            created = float(p.get("created_utc") or 0)
+            if created and (now_ts - created) < (7 * 24 * 3600):
+                score += 2
+        except Exception:
+            pass
+        p["score"] = score
+
+    # Sort by composite score then by recency
+    filtered.sort(key=lambda p: (p.get("score", 0), p.get("created_utc") or 0), reverse=True)
     logging.info(f"PullPush reddit entries normalized: {len(filtered)}")
     posts = filtered[:limit]
     for p in posts:

@@ -429,12 +429,17 @@ function App() {
     }
   }, [layer, bbox]);
 
-  const fetchReddit = useCallback(async (regionName) => {
+  const fetchReddit = useCallback(async ({ regionName, lat, lng } = {}) => {
     setRedditLoading(true);
     try {
-      const { data } = await axios.get(`${API}/reddit`, {
-        params: { layer, region: regionName || "", limit: 15 },
-      });
+      const params = { layer, limit: 15 };
+      if (typeof lat === "number" && typeof lng === "number") {
+        params.lat = lat;
+        params.lng = lng;
+      } else {
+        params.region = regionName || "";
+      }
+      const { data } = await axios.get(`${API}/reddit`, { params });
       setRedditPosts(data.posts || []);
     } catch (e) {
       toast.error("Reddit feed unavailable");
@@ -451,14 +456,12 @@ function App() {
     try {
       const lat = (b.south + b.north) / 2;
       const lng = (b.west + b.east) / 2;
-      const { data } = await axios.get(`${API}/reverse-geocode`, { params: { lat, lng } });
-      const r = data.region || BORDER_REGION_SCOPE;
-      setRegion(r);
-      fetchReddit(r);
+      setRegion("");
+      // Use coordinate-based reddit query for faster, locality-aware results
+      fetchReddit({ lat, lng });
     } catch (e) {
-      // Geocode failed → still fetch Reddit with no region scope
       setRegion(BORDER_REGION_SCOPE);
-      fetchReddit(BORDER_REGION_SCOPE);
+      fetchReddit({ regionName: BORDER_REGION_SCOPE });
     }
   }, [fetchReddit]);
 
@@ -508,6 +511,12 @@ function App() {
       setEnd(latlng);
     }
     setFlyTarget(latlng);
+    // Fetch nearby Reddit posts for the clicked point
+    try {
+      fetchReddit({ lat: latlng[0], lng: latlng[1] });
+    } catch (e) {
+      // swallow
+    }
   };
 
   const calculateRoute = async () => {
